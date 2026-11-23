@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import tempfile
 import threading
 from pathlib import Path
@@ -39,6 +40,28 @@ def _parse_bool(val: str | bool | None, default: bool = True) -> bool:
     return default
 
 
+def _contains_secret_word(text: str, secret_word: str) -> bool:
+    if not secret_word:
+        return True
+    cleaned = text.strip()
+    if not cleaned:
+        return False
+    if cleaned == secret_word:
+        return True
+    pattern = r"(?<!\w)" + re.escape(secret_word) + r"(?!\w)"
+    return re.search(pattern, cleaned) is not None
+
+
+def _strip_secret_word(text: str, secret_word: str) -> str:
+    if not secret_word:
+        return text.strip()
+    cleaned = text.strip()
+    if cleaned == secret_word:
+        return ""
+    pattern = r"(?<!\w)" + re.escape(secret_word) + r"(?!\w)"
+    return re.sub(pattern, " ", cleaned).strip()
+
+
 def is_bot_enabled(env_map: dict[str, str] | None = None) -> bool:
     src = env_map if env_map is not None else {}
     raw_switch = src.get("ENABLE_TG_BOT") or src.get("TG_BOT_ENABLED") or src.get("BOT_ENABLED")
@@ -55,6 +78,7 @@ class TelegramEditBotRunner:
     """
     Запускает Telegram-бота в фоновом потоке со своим asyncio event loop.
     Логика:
+    - если задан SECRET_WORD, бот ничего не делает для чата, пока не будет введён SECRET_WORD;
     - фото без caption -> запоминает картинку;
     - фото с caption -> запоминает картинку и сразу запускает генерацию по caption;
     - текст -> генерирует новое изображение по последней запомненной картинке и тексту;
@@ -67,12 +91,15 @@ class TelegramEditBotRunner:
         token: str,
         tmp_dir: Path,
         generate_fn: GenerateSyncFn,
+        secret_word: str = "",
     ) -> None:
         self.token = token.strip()
         self.tmp_dir = tmp_dir
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
         self.generate_fn = generate_fn
+        self.secret_word = secret_word.strip()
 
+        self._unlocked_chats: set[int] = set()
         self._last_image: Image.Image | None = None
         self._last_image_path: Path | None = None
         self._busy = False
@@ -81,6 +108,18 @@ class TelegramEditBotRunner:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._app: Application | None = None
         self._stop_event = threading.Event()
+
+    def _is_chat_authorized(self, chat_id: int | None, text_content: str) -> bool:
+        if not self.secret_word:
+            return True
+        if chat_id is not None and chat_id in self._unlocked_chats:
+            return True
+        if _contains_secret_word(text_content, self.secret_word):
+            if chat_id is not None:
+                self._unlocked_chats.add(chat_id)
+                print(f"[tg_bot] Чат {chat_id} разблокирован по SECRET_WORD.")
+            return True
+        return False
 
     def _save_temp_image(self, pil_img: Image.Image) -> tuple[Image.Image, Path]:
         normalized = ImageOps.exif_transpose(pil_img).convert("RGB")
@@ -156,8 +195,14 @@ class TelegramEditBotRunner:
         if self._busy:
             return
 
-        caption = (update.message.caption or "").strip()
-        if caption.startswith("/"):
+        chat_id = update.message.chat_id if update.message.chat else None
+        raw_caption = (update.message.caption or "").strip()
+
+        if not self._is_chat_authorized(chat_id, raw_caption):
+            return
+
+        prompt = _strip_secret_word(raw_caption, self.secret_word) if self.secret_word else raw_caption
+        if prompt.startswith("/"):
             return
 
         try:
@@ -169,14 +214,14 @@ class TelegramEditBotRunner:
             self._last_image_path = src_path
             print(f"[tg_bot] Получено и сохранено фото: {src_path}")
 
-            if caption:
+            if prompt:
                 self._busy = True
                 try:
                     await self._run_generation_and_reply(
                         update=update,
                         img=self._last_image,
                         src_path=self._last_image_path,
-                        prompt=caption,
+                        prompt=prompt,
                     )
                 finally:
                     self._busy = False
@@ -191,8 +236,21 @@ class TelegramEditBotRunner:
         if self._busy:
             return
 
-        text = update.message.text.strip()
-        if not text or text.startswith("/"):
+        chat_id = update.message.chat_id if update.message.chat else None
+        raw_text = update.message.text.strip()
+        if not raw_text:
+            return
+
+        was_authorized = chat_id is not None and chat_id in self._unlocked_chats
+        if not self._is_chat_authorized(chat_id, raw_text):
+            return
+
+        # Если чат только что разблокирован отправкой самого секретного слова — не запускаем генерацию по нему
+        if self.secret_word and not was_authorized and raw_text == self.secret_word:
+            return
+
+        prompt = _strip_secret_word(raw_text, self.secret_word) if self.secret_word else raw_text
+        if not prompt or prompt.startswith("/"):
             return
 
         if self._last_image is None:
@@ -205,7 +263,7 @@ class TelegramEditBotRunner:
                 update=update,
                 img=self._last_image,
                 src_path=self._last_image_path,
-                prompt=text,
+                prompt=prompt,
             )
         except Exception as exc:
             logger.exception("[tg_bot] Ошибка при генерации по тексту: %s", exc)
@@ -284,6 +342,12 @@ def start_telegram_bot(
         print("[tg_bot] Telegram-бот отключён настройкой или не задан BOT_TOKEN.")
         return None
     token = env_map["BOT_TOKEN"].strip()
-    runner = TelegramEditBotRunner(token=token, tmp_dir=tmp_dir, generate_fn=generate_fn)
+    secret_word = (env_map.get("SECRET_WORD") or "").strip()
+    runner = TelegramEditBotRunner(
+        token=token,
+        tmp_dir=tmp_dir,
+        generate_fn=generate_fn,
+        secret_word=secret_word,
+    )
     runner.start()
     return runner
