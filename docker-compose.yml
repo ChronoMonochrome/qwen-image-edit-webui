@@ -1,0 +1,39 @@
+services:
+  qwen-image-edit:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    image: qwen-image-edit:local
+    container_name: qwen-image-edit
+    restart: unless-stopped
+    init: true
+    shm_size: "2gb"
+    working_dir: /app
+    network_mode: host
+    gpus: all
+
+    volumes:
+      - ./:/app
+      - ../stable-diffusion.cpp:/stable-diffusion.cpp:ro
+      - gradio_tmp:/app/gradio_tmp
+
+    env_file:
+      - .env
+
+    environment:
+      ALL_PROXY: "socks5h://127.0.0.1:2080"
+      all_proxy: "socks5h://127.0.0.1:2080"
+      HTTP_PROXY: "socks5h://127.0.0.1:2080"
+      HTTPS_PROXY: "socks5h://127.0.0.1:2080"
+      http_proxy: "socks5h://127.0.0.1:2080"
+      https_proxy: "socks5h://127.0.0.1:2080"
+      NO_PROXY: "localhost,127.0.0.1"
+      no_proxy: "localhost,127.0.0.1"
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      PYTHONUNBUFFERED: "1"
+      GRADIO_TEMP_DIR: /app/gradio_tmp
+
+volumes:
+  gradio_tmp:

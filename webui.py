@@ -3,6 +3,11 @@ from __future__ import annotations
 
 import logging
 
+import os
+
+os.environ.setdefault("GRADIO_TEMP_DIR", "/app/gradio_tmp")
+os.makedirs("/app/gradio_tmp", exist_ok=True)
+
 from tg_bot import start_telegram_bot
 from tunnel_ngrok import start_ngrok_tunnel, stop_ngrok_tunnel
 from webui_modules.config import ENV_CONFIG, SERVER_PORT, TMP_DIR
