@@ -1,5 +1,18 @@
 services:
   qwen-image-edit:
+    command:
+        - /bin/sh
+        - -c
+        - |
+            echo "Ожидание SOCKS5-прокси на 127.0.0.1:2080..."
+
+            until python3 -c "import socket; s=socket.socket(); s.settimeout(2); s.connect(('127.0.0.1',2080)); s.close()" 2>/dev/null; do
+            echo "SOCKS5 ещё не запущен. Повтор через 2 секунды..."
+            sleep 2
+            done
+
+            echo "SOCKS5 доступен. Запускаем Qwen Image Edit..."
+            exec python3 webui.py
     build:
       context: .
       dockerfile: Dockerfile
