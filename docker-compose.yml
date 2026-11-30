@@ -1,5 +1,6 @@
 services:
   qwen-image-edit:
+    user: "${HOST_UID}:${HOST_GID}"
     command:
         - /bin/sh
         - -c
@@ -29,7 +30,7 @@ services:
     volumes:
       - ./:/app
       - ../stable-diffusion.cpp:/stable-diffusion.cpp:ro
-      - gradio_tmp:/app/gradio_tmp
+      - ./gradio_tmp:/app/gradio_tmp
 
     env_file:
       - .env
@@ -47,6 +48,3 @@ services:
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       PYTHONUNBUFFERED: "1"
       GRADIO_TEMP_DIR: /app/gradio_tmp
-
-volumes:
-  gradio_tmp:
