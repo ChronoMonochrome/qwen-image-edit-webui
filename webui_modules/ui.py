@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import logging
@@ -26,9 +25,11 @@ from .config import (
     DEFAULT_MMPROJ,
     DEFAULT_VAE,
 )
+
 from .callbacks import (
     on_png_info_change,
     send_params_to_target,
+    send_constructor_to_target,
 )
 from .generation import (
     generate_single_image_sync,
@@ -565,28 +566,26 @@ def create_ui() -> gr.Blocks:
             # =================================================
 
             with gr.Column(scale=1):
-
                 with gr.Tabs() as main_tabs:
-
                     # -----------------------------------------
-                    # VIDEO TAB
+                    # CONSTRUCTOR TAB
                     # -----------------------------------------
 
                     with gr.Tab(
-                        "Видео",
-                        id=0,
+                        "Конструктор",
+                        id=3,
                     ):
-                        video_input = gr.Video(
-                            label="Видеофайл",
-                            height=190,
+
+                        constructor_components = (
+                            create_constructor_tab()
                         )
 
-                        frame_interval_sec = gr.Number(
-                            label="Интервал кадров (сек)",
-                            value=5.0,
-                            minimum=0.1,
-                            step=0.5,
+                        constructor_run_button = gr.Button(
+                            "Сгенерировать изображение",
+                            variant="primary",
+                            size="lg",
                         )
+
 
                     # -----------------------------------------
                     # IMAGE TAB
@@ -615,6 +614,26 @@ def create_ui() -> gr.Blocks:
                         source_file_path = gr.Textbox(
                             label="Путь к файлу на диске (опционально)",
                             placeholder="/path/to/image.jpg",
+                        )
+
+                    # -----------------------------------------
+                    # VIDEO TAB
+                    # -----------------------------------------
+
+                    with gr.Tab(
+                        "Видео",
+                        id=0,
+                    ):
+                        video_input = gr.Video(
+                            label="Видеофайл",
+                            height=190,
+                        )
+
+                        frame_interval_sec = gr.Number(
+                            label="Интервал кадров (сек)",
+                            value=5.0,
+                            minimum=0.1,
+                            step=0.5,
                         )
 
                     # -----------------------------------------
@@ -648,6 +667,11 @@ def create_ui() -> gr.Blocks:
                         )
 
                         with gr.Row():
+                            send_to_constructor_btn = gr.Button(
+                                "Отправить в конструктор",
+                                variant="primary",
+                                size="sm",
+                            )
                             send_to_img_btn = gr.Button(
                                 "Отправить в Изображение",
                                 size="sm",
@@ -658,24 +682,6 @@ def create_ui() -> gr.Blocks:
                                 size="sm",
                             )
 
-                    # -----------------------------------------
-                    # CONSTRUCTOR TAB
-                    # -----------------------------------------
-
-                    with gr.Tab(
-                        "Конструктор",
-                        id=3,
-                    ):
-
-                        constructor_components = (
-                            create_constructor_tab()
-                        )
-
-                        constructor_run_button = gr.Button(
-                            "Сгенерировать изображение",
-                            variant="primary",
-                            size="lg",
-                        )
 
                 # =================================================
                 # COMMON SETTINGS
@@ -898,6 +904,20 @@ def create_ui() -> gr.Blocks:
             ),
             inputs=send_inputs,
             outputs=send_targets,
+        )
+
+        send_to_constructor_btn.click(
+            fn=send_constructor_to_target,
+            inputs=[
+                png_info_image,
+                constructor_components["source_image"],
+            ],
+            outputs=[
+                constructor_components["state"],
+                constructor_components["render_state"],
+                constructor_components["source_image"],
+                main_tabs,
+            ],
         )
 
         # =====================================================

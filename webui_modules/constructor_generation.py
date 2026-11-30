@@ -1,15 +1,28 @@
+
 from __future__ import annotations
+
 import logging
 from pathlib import Path
+
 import gradio as gr
+
 from .generation import generate_single_image_sync
-from .constructor_state import normalize_state, build_positive_prompt
+from .constructor_state import (
+    normalize_state,
+    build_positive_prompt,
+    image_to_base64,
+)
 from .constructor_ai import refine_prompt_with_ai
-from .constructor_images import compose_reference_image, add_constructor_metadata
+from .constructor_images import (
+    compose_reference_image,
+    add_constructor_metadata,
+)
+
 logger = logging.getLogger(__name__)
 
+
 def run_constructor_generation(
-    source_image: Image.Image | None,
+    source_image,
     builder_state: dict,
     use_ai: bool,
     negative_prompt: str,
@@ -30,18 +43,14 @@ def run_constructor_generation(
     progress: gr.Progress = gr.Progress(track_tqdm=False),
 ):
     if source_image is None:
-        raise gr.Error(
-            "Загрузите исходное изображение."
-        )
+        raise gr.Error("Загрузите исходное изображение.")
 
     state = normalize_state(builder_state)
 
     original_prompt = build_positive_prompt(state)
 
     if not original_prompt:
-        raise gr.Error(
-            "Заполните хотя бы одну часть промпта."
-        )
+        raise gr.Error("Заполните хотя бы одну часть промпта.")
 
     final_prompt = original_prompt
 
@@ -71,9 +80,12 @@ def run_constructor_generation(
         state,
     )
 
+    # Полное состояние конструктора для последующего восстановления.
+    # Включает блоки, промпты, пресеты, образцы и исходное изображение.
     constructor_data = {
         "version": 1,
         "blocks": state["blocks"],
+        "source_image_b64": image_to_base64(source_image),
         "original_prompt": original_prompt,
         "final_prompt": final_prompt,
         "negative_prompt": negative_prompt or "",
@@ -121,6 +133,7 @@ def run_constructor_generation(
                 (0, 0, crop_width, output.height)
             )
 
+        # Записываем полное состояние конструктора в PNG.
         add_constructor_metadata(
             Path(output_path),
             output,
