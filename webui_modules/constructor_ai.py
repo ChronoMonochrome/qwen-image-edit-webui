@@ -192,16 +192,11 @@ def describe_image_into_empty_blocks(
     builder_state: dict,
 ) -> dict:
     """
-    Анализирует исходное изображение через Vision API.
+    Анализирует исходное изображение через Vision API
+    и полностью перезаполняет все части конструктора.
 
-    Передаются:
-    - исходное изображение;
-    - названия частей;
-    - тексты существующих частей.
-
-    Изображения пресетов не передаются.
-
-    AI заполняет только пустые текстовые поля.
+    Существующие тексты не учитываются как ограничения:
+    каждое поле получает новое описание по изображению.
     """
 
     if source_image is None:
@@ -211,28 +206,13 @@ def describe_image_into_empty_blocks(
 
     state = copy.deepcopy(normalize_state(builder_state))
 
-    # Передаем только текстовую структуру.
     text_parts = []
 
-    empty_ids = set()
-
     for block in state["blocks"]:
-        current_prompt = (block["prompt"] or "").strip()
-
         text_parts.append({
             "id": block["id"],
             "name": block["name"],
-            "current_text": current_prompt,
-            "is_empty": not bool(current_prompt),
         })
-
-        if not current_prompt:
-            empty_ids.add(block["id"])
-
-    if not empty_ids:
-        raise gr.Error(
-            "Все части уже заполнены. Нет пустых полей."
-        )
 
     system_prompt = """
 You are an expert visual analyst and prompt writer for Qwen-Image-Edit.
@@ -241,21 +221,20 @@ You receive:
 1. One source image.
 2. A JSON list describing independent prompt components.
 
-Your task is to inspect the image and produce descriptions
-for the EMPTY components only.
+Your task is to inspect the image and generate a NEW description
+for EVERY component, regardless of whether it previously contained text.
 
-For every empty component:
-- Describe only visible details relevant to that component.
+Important rules:
+- Always generate descriptions for ALL supplied components.
+- Ignore any previously entered descriptions.
+- Replace existing text with your new analysis.
+- Describe only details visibly supported by the image.
 - Use precise visual language.
-- Write the description in natural English.
-- Preserve important details.
-- Do not invent invisible details.
-- Do not include information belonging to unrelated components.
-
-For components that already contain text:
-- Do not rewrite them.
-- Do not modify them.
-- Do not return replacements for them.
+- Write every description in natural English.
+- Preserve important visible details.
+- Do not invent invisible or uncertain details.
+- Each component must describe only information relevant to its category.
+- Do not leave any component empty if it can be described from the image.
 
 Return ONLY valid JSON in exactly this structure:
 
@@ -266,17 +245,16 @@ Return ONLY valid JSON in exactly this structure:
 }
 
 Important:
-- Use the exact block IDs supplied in the input.
-- Include only empty blocks.
+- Use every exact block ID supplied in the input.
+- Include ALL supplied block IDs.
 - No markdown.
 - No explanations.
 - No additional JSON fields.
 """
 
     user_text = (
-        "Analyze this image and fill the empty prompt components.\n\n"
-        "The following data contains TEXT ONLY. "
-        "No preset reference images are included.\n\n"
+        "Analyze the source image and generate fresh descriptions "
+        "for EVERY prompt component.\n\n"
         + json.dumps(
             {"parts": text_parts},
             ensure_ascii=False,
@@ -335,16 +313,22 @@ Important:
             f"Ошибка анализа изображения через AI: {exc}"
         ) from exc
 
-    # Обновляем только пустые поля.
+    # Перезаписываем ВСЕ части, а не только пустые.
+    missing_ids = []
+
     for block in state["blocks"]:
         block_id = block["id"]
-
-        if block_id not in empty_ids:
-            continue
-
         description = ai_blocks.get(block_id)
 
         if isinstance(description, str) and description.strip():
             block["prompt"] = description.strip()
+        else:
+            missing_ids.append(block_id)
+
+    if missing_ids:
+        logger.warning(
+            "AI не вернул описания для частей: %s",
+            ", ".join(missing_ids),
+        )
 
     return state
