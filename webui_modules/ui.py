@@ -964,6 +964,7 @@ def create_ui() -> gr.Blocks:
                 constructor_components["source_image"],
                 constructor_components["state"],
                 constructor_components["use_ai"],
+                constructor_components["prompt_ai_provider"],
                 negative_prompt_input,
                 output_dir_override,
                 max_mp,

@@ -24,8 +24,102 @@ VALID_SAMPLERS = {
 }
 
 
+def _get_constructor_data(
+    png_img: Image.Image | None,
+    parsed_metadata: dict | None = None,
+) -> dict | None:
+    if png_img is None:
+        return None
+
+    info = png_img.info or {}
+
+    raw_constructor = info.get("qwen_constructor")
+
+    if isinstance(raw_constructor, str) and raw_constructor.strip():
+        try:
+            data = json.loads(raw_constructor)
+
+            if isinstance(data, dict):
+                return data
+
+        except Exception:
+            pass
+
+    if isinstance(raw_constructor, dict):
+        return raw_constructor
+
+    raw_edit_meta = info.get("qwen_edit_meta")
+
+    if isinstance(raw_edit_meta, str) and raw_edit_meta.strip():
+        try:
+            edit_meta = json.loads(raw_edit_meta)
+
+            if isinstance(edit_meta, dict):
+                candidate = edit_meta.get("constructor")
+
+                if isinstance(candidate, dict):
+                    return candidate
+
+        except Exception:
+            pass
+
+    if isinstance(raw_edit_meta, dict):
+        candidate = raw_edit_meta.get("constructor")
+
+        if isinstance(candidate, dict):
+            return candidate
+
+    parsed = parsed_metadata or {}
+
+    candidate = parsed.get("constructor")
+
+    if isinstance(candidate, dict):
+        return candidate
+
+    return None
+
+
 def on_png_info_change(png_img: Image.Image | None):
-    return extract_png_metadata(png_img)
+    info_text, parsed = extract_png_metadata(png_img)
+
+    constructor_data = _get_constructor_data(
+        png_img,
+        parsed,
+    )
+
+    if not isinstance(constructor_data, dict):
+        return info_text, parsed
+
+    original_prompt = str(
+        constructor_data.get("original_prompt") or ""
+    ).strip()
+
+    final_prompt = str(
+        constructor_data.get("final_prompt") or ""
+    ).strip()
+
+    sections = []
+
+    if original_prompt:
+        sections.append(
+            "=== Исходный промпт конструктора ===\n"
+            + original_prompt
+        )
+
+    if final_prompt:
+        sections.append(
+            "=== Промпт после обработки AI ===\n"
+            + final_prompt
+        )
+
+    if sections:
+        info_text = (
+            str(info_text or "").rstrip()
+            + "\n\n"
+            + "\n\n".join(sections)
+        )
+
+    return info_text, parsed
 
 
 def send_params_to_target(
@@ -146,36 +240,20 @@ def send_constructor_to_target(
     Поддерживаются оба формата:
     - отдельное поле qwen_constructor;
     - constructor внутри qwen_edit_meta.
+
+    Восстанавливаются исходные части конструктора.
+    final_prompt используется только для отображения в PNG Info.
     """
 
     if png_img is None:
         raise gr.Error("Сначала загрузите PNG.")
 
-    info = png_img.info or {}
+    _, parsed_metadata = extract_png_metadata(png_img)
 
-    constructor_data = None
-
-    # Основной вариант: отдельное поле.
-    raw_constructor = info.get("qwen_constructor")
-
-    if isinstance(raw_constructor, str) and raw_constructor.strip():
-        try:
-            parsed_constructor = json.loads(raw_constructor)
-
-            if isinstance(parsed_constructor, dict):
-                constructor_data = parsed_constructor
-
-        except Exception:
-            constructor_data = None
-
-    # Резервный вариант: вложенные метаданные.
-    if constructor_data is None:
-        _, parsed = extract_png_metadata(png_img)
-
-        candidate = parsed.get("constructor")
-
-        if isinstance(candidate, dict):
-            constructor_data = candidate
+    constructor_data = _get_constructor_data(
+        png_img,
+        parsed_metadata,
+    )
 
     if not isinstance(constructor_data, dict):
         raise gr.Error(
@@ -189,13 +267,11 @@ def send_constructor_to_target(
             "Метаданные найдены, но список частей конструктора отсутствует."
         )
 
-    # Восстанавливаем полное состояние, включая sample_b64 и presets.
     restored_state = normalize_state({
         "version": constructor_data.get("version", 1),
         "blocks": blocks,
     })
 
-    # Восстанавливаем исходное изображение конструктора.
     source_image = current_source_image
 
     source_b64 = constructor_data.get("source_image_b64")

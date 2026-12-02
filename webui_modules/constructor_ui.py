@@ -1,8 +1,6 @@
 
 from __future__ import annotations
 
-import copy
-
 import gradio as gr
 
 from .constructor_state import (
@@ -21,8 +19,17 @@ from .constructor_state import (
     base64_to_image,
 )
 
-from .constructor_ai import describe_image_into_empty_blocks
+from .constructor_ai import (
+    describe_image_into_empty_blocks,
+    describe_preset_image,
+    rewrite_prompt_with_image,
+    refine_prompt_with_ai,
+)
 
+
+# ============================================================
+# STATE HELPERS
+# ============================================================
 
 def _update_field(state, block_id, field, value):
     return update_block(
@@ -32,7 +39,27 @@ def _update_field(state, block_id, field, value):
     )
 
 
-def _save_and_render(
+def _get_block(state, block_id):
+    state = normalize_state(state)
+
+    for block in state["blocks"]:
+        if block["id"] == block_id:
+            return block
+
+    raise ValueError(f"Блок конструктора не найден: {block_id}")
+
+
+def _get_preset_choices(block):
+    return [
+        "—",
+        *[
+            preset["name"]
+            for preset in block["presets"]
+        ],
+    ]
+
+
+def _save_preset_without_render(
     block_name,
     preset_name,
     prompt,
@@ -49,37 +76,70 @@ def _save_and_render(
         sample,
     )
 
-    # Дополнительно перечитываем библиотеку с диска.
     updated = load_presets_from_disk(updated)
+    block = _get_block(updated, block_id)
 
-    return updated, updated
+    return (
+        updated,
+        gr.update(
+            choices=_get_preset_choices(block),
+            value=block["selected_preset"] or "—",
+        ),
+    )
 
 
-def _select_and_render(value, state, block_id):
-    # select_preset самостоятельно перечитывает библиотеку с диска.
+def _delete_preset_without_render(
+    preset_name,
+    state,
+    block_id,
+):
+    updated = delete_preset(
+        state,
+        block_id,
+        preset_name,
+    )
+
+    block = _get_block(updated, block_id)
+
+    return (
+        updated,
+        gr.update(
+            choices=_get_preset_choices(block),
+            value=block["selected_preset"] or "—",
+        ),
+    )
+
+
+def _select_preset_without_render(
+    value,
+    state,
+    block_id,
+):
+    """
+    Применяет пресет без обновления render_state.
+
+    Благодаря этому Gradio не пересоздаёт блоки,
+    и открытый Accordion остаётся раскрытым.
+    """
+
     updated = select_preset(
         state,
         block_id,
         value,
     )
 
-    return updated, updated
+    block = _get_block(updated, block_id)
 
-
-def _delete_and_render(value, state, block_id):
-    updated = delete_preset(
-        state,
-        block_id,
-        value,
+    return (
+        updated,
+        block["prompt"],
+        base64_to_image(block["sample_b64"]),
+        block["selected_preset"] or "",
     )
-
-    return updated, updated
 
 
 def _add_and_render(state):
     updated = add_block(state)
-
-    # Новая часть начинает с пустого списка пресетов.
     updated = load_presets_from_disk(updated)
 
     return updated, updated
@@ -97,26 +157,217 @@ def _remove_and_render(state, block_id):
 def _import_and_render(filename):
     updated = import_builder_json(filename)
 
-    # Импортированный JSON может содержать собственные пресеты.
-    # Не записываем их автоматически в общую библиотеку на диске.
     return updated, updated
 
 
-def _describe_and_render(image, state):
+# ============================================================
+# IMAGE SELECTION
+# ============================================================
+
+def _choose_block_image(
+    sample_image,
+    source_image,
+    image_source,
+):
+    """
+    Режимы отправки изображения:
+
+    block:
+        Образец текущего блока.
+        Если отсутствует, используется исходное изображение.
+
+    source:
+        Только исходное изображение конструктора.
+
+    none:
+        Изображение не отправляется.
+    """
+
+    if image_source == "none":
+        return None
+
+    if image_source == "source":
+        return source_image
+
+    # Режим block является режимом по умолчанию.
+    # При отсутствии образца используем исходное изображение.
+    if sample_image is not None:
+        return sample_image
+
+    return source_image
+
+
+def _rewrite_prompt(
+    sample_image,
+    source_image,
+    image_source,
+    block_name,
+    prompt,
+    provider,
+):
+    """
+    Общая логика переписывания промпта.
+    """
+
+    prompt = prompt or ""
+
+    if image_source == "none":
+        if not prompt.strip():
+            gr.Warning(
+                "Для переписывания без изображения "
+                "необходимо заполнить текст промпта."
+            )
+            return None
+
+        return refine_prompt_with_ai(
+            prompt,
+            provider=provider,
+        )
+
+    image = _choose_block_image(
+        sample_image,
+        source_image,
+        image_source,
+    )
+
+    if image is None:
+        if image_source == "source":
+            gr.Warning(
+                "Исходное изображение конструктора не загружено."
+            )
+        else:
+            gr.Warning(
+                "Нет образца изображения в блоке и не загружено "
+                "исходное изображение конструктора."
+            )
+
+        return None
+
+    # Передаём выбранное PIL-изображение непосредственно
+    # в функцию мультимодального переписывания.
+    return rewrite_prompt_with_image(
+        image=image,
+        prompt=prompt,
+        block_name=block_name,
+        provider=provider,
+    )
+
+
+# ============================================================
+# AI HELPERS
+# ============================================================
+
+def _describe_and_render(image, state, provider):
     updated = describe_image_into_empty_blocks(
         image,
         state,
+        provider=provider,
     )
 
     return updated, updated
+
+
+def _describe_block(
+    image,
+    source_image,
+    block_name,
+    current_prompt,
+    use_current_prompt,
+    provider,
+    state,
+    block_id,
+):
+    description = describe_preset_image(
+        image=image,
+        source_image=source_image,
+        block_name=block_name,
+        current_prompt=current_prompt,
+        use_current_prompt=use_current_prompt,
+        provider=provider,
+    )
+
+    updated = update_block(
+        state,
+        block_id,
+        prompt=description,
+    )
+
+    return updated, description
+
+
+
+def _rewrite_prompt_notification(
+    sample_image,
+    source_image,
+    image_source,
+    block_name,
+    prompt,
+    provider,
+):
+    rewritten = _rewrite_prompt(
+        sample_image,
+        source_image,
+        image_source,
+        block_name,
+        prompt,
+        provider,
+    )
+
+    if rewritten is None:
+        return
+
+    gr.Info(
+        "Результат обработки промпта:\n\n" + rewritten
+    )
+
+
+def _rewrite_prompt_and_replace(
+    sample_image,
+    source_image,
+    image_source,
+    block_name,
+    prompt,
+    provider,
+    state,
+    block_id,
+):
+    rewritten = _rewrite_prompt(
+        sample_image,
+        source_image,
+        image_source,
+        block_name,
+        prompt,
+        provider,
+    )
+
+    if rewritten is None:
+        return state, prompt
+
+    updated = update_block(
+        state,
+        block_id,
+        prompt=rewritten,
+    )
+
+    gr.Info("Промпт переписан и заменён.")
+
+    return updated, rewritten
+
+
+# ============================================================
+# INITIAL STATE
+# ============================================================
 
 def _initial_constructor_state():
     """Загружает актуальную библиотеку пресетов при открытии страницы."""
     return load_presets_from_disk(default_builder_state())
 
+
+# ============================================================
+# CONSTRUCTOR TAB
+# ============================================================
+
 def create_constructor_tab() -> dict:
-    # Callable будет вызван Gradio при инициализации состояния
-    # новой пользовательской сессии, в том числе после перезагрузки страницы.
     builder_state = gr.State(
         value=_initial_constructor_state
     )
@@ -130,7 +381,7 @@ def create_constructor_tab() -> dict:
     source_image = gr.Image(
         type="pil",
         label="Исходное изображение",
-        height=300,
+        height=240,
         sources=["upload", "clipboard"],
     )
 
@@ -145,7 +396,7 @@ def create_constructor_tab() -> dict:
 
             with gr.Accordion(
                 label=block["name"],
-                open=True,
+                open=False,
                 key=f"accordion_{bid}",
             ):
                 name_input = gr.Textbox(
@@ -167,13 +418,7 @@ def create_constructor_tab() -> dict:
                 with gr.Row():
                     preset_select = gr.Dropdown(
                         label="Сохранённые пресеты",
-                        choices=[
-                            "—",
-                            *[
-                                preset["name"]
-                                for preset in block["presets"]
-                            ],
-                        ],
+                        choices=_get_preset_choices(block),
                         value=(
                             block["selected_preset"]
                             if block["selected_preset"]
@@ -187,6 +432,7 @@ def create_constructor_tab() -> dict:
                     preset_name = gr.Textbox(
                         label="Название пресета",
                         placeholder="Например: Blonde girl",
+                        value=block["selected_preset"] or "",
                         interactive=True,
                         scale=2,
                         key=f"preset_name_{bid}",
@@ -198,10 +444,152 @@ def create_constructor_tab() -> dict:
                         block["sample_b64"]
                     ),
                     label="Образец изображения",
-                    height=160,
+                    height=140,
                     sources=["upload", "clipboard"],
                     key=f"sample_{bid}",
                 )
+
+                # --------------------------------------------
+                # IMAGE SOURCE FOR PROMPT REWRITING
+                # --------------------------------------------
+
+                image_source = gr.Radio(
+                    label="Изображение для переписывания промпта",
+                    choices=[
+                        ("Образец из части промпта", "block"),
+                        ("Исходное изображение", "source"),
+                        ("Не посылать изображение", "none"),
+                    ],
+                    value="block",
+                    interactive=True,
+                    key=f"rewrite_image_source_{bid}",
+                )
+
+                # --------------------------------------------
+                # AI DESCRIPTION
+                # --------------------------------------------
+
+                with gr.Row():
+                    block_ai_provider = gr.Dropdown(
+                        label="AI-провайдер",
+                        choices=[
+                            ("Локальный URL", "local"),
+                            ("Groq", "groq"),
+                        ],
+                        value="groq",
+                        interactive=True,
+                        scale=1,
+                        key=f"block_ai_provider_{bid}",
+                    )
+
+                    describe_block_button = gr.Button(
+                        "Описать изображение",
+                        variant="secondary",
+                        size="sm",
+                        scale=1,
+                        key=f"describe_block_{bid}",
+                    )
+
+                use_current_prompt = gr.Checkbox(
+                    label=(
+                        "Использовать текущий текст как инструкцию "
+                        "для AI"
+                    ),
+                    value=False,
+                    key=f"use_current_prompt_{bid}",
+                )
+
+                describe_block_button.click(
+                    fn=lambda image, source, name, prompt, use_prompt,
+                        provider, current_state, block_id=bid:
+                        _describe_block(
+                            image,
+                            source,
+                            name,
+                            prompt,
+                            use_prompt,
+                            provider,
+                            current_state,
+                            block_id,
+                        ),
+                    inputs=[
+                        sample_image,
+                        source_image,
+                        name_input,
+                        prompt_input,
+                        use_current_prompt,
+                        block_ai_provider,
+                        builder_state,
+                    ],
+                    outputs=[
+                        builder_state,
+                        prompt_input,
+                    ],
+                )
+
+                # --------------------------------------------
+                # PROMPT REWRITING
+                # --------------------------------------------
+
+                with gr.Row():
+                    rewrite_button = gr.Button(
+                        "Переписать промпт",
+                        variant="secondary",
+                        size="sm",
+                        key=f"rewrite_prompt_{bid}",
+                    )
+
+                    rewrite_replace_button = gr.Button(
+                        "Переписать промпт с заменой",
+                        variant="primary",
+                        size="sm",
+                        key=f"rewrite_prompt_replace_{bid}",
+                    )
+
+                rewrite_button.click(
+                    fn=_rewrite_prompt_notification,
+                    inputs=[
+                        sample_image,
+                        source_image,
+                        image_source,
+                        name_input,
+                        prompt_input,
+                        block_ai_provider,
+                    ],
+                    outputs=None,
+                )
+
+                rewrite_replace_button.click(
+                    fn=lambda sample, source, image_mode, name, prompt,
+                           provider, current_state, block_id=bid:
+                        _rewrite_prompt_and_replace(
+                            sample,
+                            source,
+                            image_mode,
+                            name,
+                            prompt,
+                            provider,
+                            current_state,
+                            block_id,
+                        ),
+                    inputs=[
+                        sample_image,
+                        source_image,
+                        image_source,
+                        name_input,
+                        prompt_input,
+                        block_ai_provider,
+                        builder_state,
+                    ],
+                    outputs=[
+                        builder_state,
+                        prompt_input,
+                    ],
+                )
+
+                # --------------------------------------------
+                # PRESET MANAGEMENT
+                # --------------------------------------------
 
                 with gr.Row():
                     save_button = gr.Button(
@@ -224,14 +612,14 @@ def create_constructor_tab() -> dict:
                         key=f"remove_{bid}",
                     )
 
-                # Изменения полей сохраняются в состоянии текущей сессии.
-                # Сама библиотека пресетов записывается на диск
-                # только по кнопке "Сохранить пресет".
+                # --------------------------------------------
+                # FIELD UPDATES
+                # --------------------------------------------
 
-                name_input.input(
-                    fn=lambda value, state, block_id=bid:
+                name_input.change(
+                    fn=lambda value, current_state, block_id=bid:
                         _update_field(
-                            state,
+                            current_state,
                             block_id,
                             "name",
                             value,
@@ -244,10 +632,10 @@ def create_constructor_tab() -> dict:
                     queue=False,
                 )
 
-                prompt_input.input(
-                    fn=lambda value, state, block_id=bid:
+                prompt_input.change(
+                    fn=lambda value, current_state, block_id=bid:
                         _update_field(
-                            state,
+                            current_state,
                             block_id,
                             "prompt",
                             value,
@@ -261,9 +649,9 @@ def create_constructor_tab() -> dict:
                 )
 
                 sample_image.change(
-                    fn=lambda image, state, block_id=bid:
+                    fn=lambda image, current_state, block_id=bid:
                         _update_field(
-                            state,
+                            current_state,
                             block_id,
                             "sample_b64",
                             image_to_base64(image),
@@ -275,11 +663,15 @@ def create_constructor_tab() -> dict:
                     outputs=builder_state,
                 )
 
+                # --------------------------------------------
+                # PRESET SELECTION
+                # --------------------------------------------
+
                 preset_select.change(
-                    fn=lambda value, state, block_id=bid:
-                        _select_and_render(
+                    fn=lambda value, current_state, block_id=bid:
+                        _select_preset_without_render(
                             value,
-                            state,
+                            current_state,
                             block_id,
                         ),
                     inputs=[
@@ -288,18 +680,25 @@ def create_constructor_tab() -> dict:
                     ],
                     outputs=[
                         builder_state,
-                        render_state,
+                        prompt_input,
+                        sample_image,
+                        preset_name,
                     ],
                 )
 
+                # --------------------------------------------
+                # SAVE PRESET
+                # --------------------------------------------
+
                 save_button.click(
-                    fn=lambda block_name, name, prompt, sample, state, block_id=bid:
-                        _save_and_render(
+                    fn=lambda block_name, name, prompt, sample,
+                           current_state, block_id=bid:
+                        _save_preset_without_render(
                             block_name,
                             name,
                             prompt,
                             sample,
-                            state,
+                            current_state,
                             block_id,
                         ),
                     inputs=[
@@ -311,15 +710,19 @@ def create_constructor_tab() -> dict:
                     ],
                     outputs=[
                         builder_state,
-                        render_state,
+                        preset_select,
                     ],
                 )
 
+                # --------------------------------------------
+                # DELETE PRESET
+                # --------------------------------------------
+
                 delete_button.click(
-                    fn=lambda name, state, block_id=bid:
-                        _delete_and_render(
+                    fn=lambda name, current_state, block_id=bid:
+                        _delete_preset_without_render(
                             name,
-                            state,
+                            current_state,
                             block_id,
                         ),
                     inputs=[
@@ -328,14 +731,18 @@ def create_constructor_tab() -> dict:
                     ],
                     outputs=[
                         builder_state,
-                        render_state,
+                        preset_select,
                     ],
                 )
 
+                # --------------------------------------------
+                # REMOVE BLOCK
+                # --------------------------------------------
+
                 remove_button.click(
-                    fn=lambda state, block_id=bid:
+                    fn=lambda current_state, block_id=bid:
                         _remove_and_render(
-                            state,
+                            current_state,
                             block_id,
                         ),
                     inputs=builder_state,
@@ -344,6 +751,10 @@ def create_constructor_tab() -> dict:
                         render_state,
                     ],
                 )
+
+    # ========================================================
+    # ADD BLOCK
+    # ========================================================
 
     with gr.Row():
         add_button = gr.Button(
@@ -360,83 +771,127 @@ def create_constructor_tab() -> dict:
         ],
     )
 
-    gr.Markdown("### Автоматическое заполнение частей")
+    # ========================================================
+    # GLOBAL IMAGE DESCRIPTION
+    # ========================================================
 
-    gr.Markdown(
-        "AI анализирует исходное изображение и заново заполняет "
-        "все части конструктора, включая уже заполненные поля. "
-        "Сохранённые пресеты и их образцы при этом не изменяются."
-    )
-
-    describe_button = gr.Button(
-        "Перезаполнить все части по изображению через AI",
-        variant="secondary",
-    )
-
-    describe_button.click(
-        fn=_describe_and_render,
-        inputs=[
-            source_image,
-            builder_state,
-        ],
-        outputs=[
-            builder_state,
-            render_state,
-        ],
-    )
-
-    gr.Markdown("### Сохранение и загрузка конструктора")
-
-    with gr.Row():
-        json_upload = gr.File(
-            label="JSON-файл",
-            file_types=[".json"],
-            type="filepath",
-            scale=3,
+    with gr.Accordion(
+        "Автоматическое заполнение частей",
+        open=False,
+    ):
+        gr.Markdown(
+            "AI анализирует исходное изображение и заново заполняет "
+            "все части конструктора, включая уже заполненные поля. "
+            "Сохранённые пресеты и их образцы при этом не изменяются."
         )
 
-        load_json_button = gr.Button(
-            "Загрузить",
-            scale=1,
+        with gr.Row():
+            describe_provider = gr.Dropdown(
+                label="AI для анализа исходного изображения",
+                choices=[
+                    ("Локальный URL", "local"),
+                    ("Groq", "groq"),
+                ],
+                value="groq",
+                interactive=True,
+                scale=2,
+            )
+
+            describe_button = gr.Button(
+                "Перезаполнить все части через AI",
+                variant="secondary",
+                scale=2,
+            )
+
+        describe_button.click(
+            fn=_describe_and_render,
+            inputs=[
+                source_image,
+                builder_state,
+                describe_provider,
+            ],
+            outputs=[
+                builder_state,
+                render_state,
+            ],
         )
 
-        export_button = gr.Button(
-            "Экспорт",
-            variant="primary",
-            scale=1,
+    # ========================================================
+    # JSON IMPORT / EXPORT
+    # ========================================================
+
+    with gr.Accordion(
+        "Сохранение и загрузка конструктора",
+        open=False,
+    ):
+        with gr.Row():
+            json_upload = gr.File(
+                label="JSON-файл",
+                file_types=[".json"],
+                type="filepath",
+                scale=3,
+            )
+
+            load_json_button = gr.Button(
+                "Загрузить",
+                scale=1,
+            )
+
+            export_button = gr.Button(
+                "Экспорт",
+                variant="primary",
+                scale=1,
+            )
+
+        json_download = gr.File(
+            label="Экспортированный JSON",
+            interactive=False,
         )
 
-    json_download = gr.File(
-        label="Экспортированный JSON",
-        interactive=False,
-    )
+        load_json_button.click(
+            fn=_import_and_render,
+            inputs=json_upload,
+            outputs=[
+                builder_state,
+                render_state,
+            ],
+        )
 
-    load_json_button.click(
-        fn=_import_and_render,
-        inputs=json_upload,
-        outputs=[
-            builder_state,
-            render_state,
-        ],
-    )
+        export_button.click(
+            fn=export_builder_json,
+            inputs=builder_state,
+            outputs=json_download,
+        )
 
-    export_button.click(
-        fn=export_builder_json,
-        inputs=builder_state,
-        outputs=json_download,
-    )
+    # ========================================================
+    # GENERATION SETTINGS
+    # ========================================================
 
-    gr.Markdown("### Параметры конструктора")
+    with gr.Accordion(
+        "Параметры конструктора",
+        open=False,
+    ):
+        use_ai = gr.Checkbox(
+            label="Дополнительно обработать собранный промпт через AI",
+            value=False,
+        )
 
-    use_ai = gr.Checkbox(
-        label="Дополнительно обработать собранный промпт через AI",
-        value=False,
-    )
+        prompt_ai_provider = gr.Dropdown(
+            label="AI для обработки собранного промпта",
+            choices=[
+                ("Локальный URL", "local"),
+                ("Groq", "groq"),
+            ],
+            value="groq",
+            interactive=True,
+        )
 
     return {
         "state": builder_state,
         "render_state": render_state,
         "source_image": source_image,
         "use_ai": use_ai,
+        "prompt_ai_provider": prompt_ai_provider,
         "describe_button": describe_button,
+        "describe_provider": describe_provider,
     }

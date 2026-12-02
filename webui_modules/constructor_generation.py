@@ -25,6 +25,7 @@ def run_constructor_generation(
     source_image,
     builder_state: dict,
     use_ai: bool,
+    prompt_ai_provider: str,
     negative_prompt: str,
     output_dir_override: str,
     max_mp: float,
@@ -62,10 +63,24 @@ def run_constructor_generation(
             )
 
             final_prompt = refine_prompt_with_ai(
-                original_prompt
+                original_prompt,
+                provider=prompt_ai_provider,
             )
 
+            # Показываем именно тот текст, который пойдёт в генерацию.
+            gr.Info(
+                "Промпт после обработки AI:\n\n"
+                + final_prompt
+            )
+
+        except gr.Error:
+            raise
+
         except Exception as exc:
+            logger.exception(
+                "Ошибка обработки промпта через AI"
+            )
+
             raise gr.Error(
                 f"Ошибка обработки промпта через AI: {exc}"
             ) from exc
@@ -80,8 +95,9 @@ def run_constructor_generation(
         state,
     )
 
-    # Полное состояние конструктора для последующего восстановления.
-    # Включает блоки, промпты, пресеты, образцы и исходное изображение.
+    # Сохраняем оба варианта промпта:
+    # original_prompt — исходный текст частей конструктора;
+    # final_prompt — текст, который реально передан генератору.
     constructor_data = {
         "version": 1,
         "blocks": state["blocks"],
@@ -90,6 +106,9 @@ def run_constructor_generation(
         "final_prompt": final_prompt,
         "negative_prompt": negative_prompt or "",
         "ai_enabled": bool(use_ai),
+        "ai_provider": (
+            prompt_ai_provider if use_ai else None
+        ),
         "crop_fraction": crop_fraction,
     }
 
@@ -119,7 +138,6 @@ def run_constructor_generation(
             status_prefix="Конструктор",
         )
 
-        # Обрезаем область с референсами.
         if crop_fraction < 1.0:
             crop_width = max(
                 1,
@@ -133,7 +151,6 @@ def run_constructor_generation(
                 (0, 0, crop_width, output.height)
             )
 
-        # Записываем полное состояние конструктора в PNG.
         add_constructor_metadata(
             Path(output_path),
             output,

@@ -150,6 +150,10 @@ LLAMA_UNLOAD_URL = (
     or "http://127.0.0.1:8080/unload"
 ).strip()
 
+# ------------------------------------------------------------
+# LOCAL VISION API
+# ------------------------------------------------------------
+
 VISION_API_URL = (
     ENV_CONFIG.get("VISION_API_URL") or ""
 ).strip()
@@ -166,9 +170,25 @@ VISION_API_TIMEOUT = float(
     (ENV_CONFIG.get("VISION_API_TIMEOUT") or "1800").strip()
 )
 
+# ------------------------------------------------------------
+# GROQ API
+# ------------------------------------------------------------
+
+GROQ_API_KEY = (
+    ENV_CONFIG.get("GROQ_API_KEY") or ""
+).strip()
+
+GROQ_API_URL = (
+    ENV_CONFIG.get("GROQ_API_URL")
+    or "https://api.groq.com/openai/v1/chat/completions"
+).strip()
+
+GROQ_API_MODEL = (
+    ENV_CONFIG.get("GROQ_API_MODEL")
+    or "qwen/qwen3.8-27b"
+).strip()
+
 # Постоянная библиотека пресетов конструктора.
-# По умолчанию находится в корне проекта и сохраняется
-# благодаря Docker volume ./:/app.
 CONSTRUCTOR_PRESETS_FILE = Path(
     resolve_path_from_env(
         ENV_CONFIG,
