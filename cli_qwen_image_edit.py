@@ -3,8 +3,10 @@
 """
 CLI для Qwen-Image-Edit на основе вкладки «Конструктор» из WebUI.
 
-Пример hints в config.json:
+Пример config.json:
 {
+  "provider": "groq",
+  "user_prompt": "Варианты изменений ...",
   "hints": {
     "expression": {
       "flirty": {
@@ -22,22 +24,30 @@ CLI для Qwen-Image-Edit на основе вкладки «Конструкт
         "value": "Tall black leather boots."
       }
     }
+  },
+  "replacements": [],
+  "generation": {
+    "negative_prompt": "",
+    "output_dir": "",
+    "max_mp": 1.33,
+    "max_side": 1333,
+    "cfg_scale": 1.0,
+    "steps": 6,
+    "sampling_method": "euler",
+    "seed": -1,
+    "offload_to_cpu": true,
+    "vae_tiling": true
   }
 }
 
-Запуск:
-    python cli.py input.png
-    python cli.py input.png --config config.json
-    python cli.py input.png --dry-run
+Запуск без LLM:
+    python cli_qwen_image_edit.py --change-features expression:flirty,clothing:skirt input.png
 
-    Один hint на feature:
+Несколько hints:
+    python cli_qwen_image_edit.py --change-features expression:flirty+smile,clothing:skirt+boots input.png
+
+С Vision API:
     python cli_qwen_image_edit.py --change-features expression:flirty,clothing:skirt --provider groq input.png
-
-    Несколько hints на feature:
-    python cli_qwen_image_edit.py --change-features expression:flirty+smile,clothing:skirt+boots --provider groq input.png
-
-    Feature без hint:
-    python cli_qwen_image_edit.py --change-features pose,camera --provider groq input.png
 
 Переменные API и пути моделей берутся из .env так же, как в WebUI.
 """
@@ -442,6 +452,20 @@ def resolve_change_hints(
     return resolved
 
 
+def build_hint_only_edit(change_hints: dict[str, str]) -> str:
+    """Build requested edit exclusively from resolved config hints."""
+    if not change_hints:
+        raise ValueError(
+            "Без --provider необходимо указать хотя бы один hint "
+            "через --change-features."
+        )
+
+    return "\n\n".join(
+        f"{FEATURE_LABELS[feature]}:\n{description}"
+        for feature, description in change_hints.items()
+    )
+
+
 def build_footer(change_features: list[str]) -> str:
     """Create preservation footer for all features not selected for editing."""
     return "\n".join(
@@ -646,26 +670,36 @@ def validate_analysis(
 
 
 def assemble_prompt(
-    analysis: dict[str, Any], change_features: list[str]
+    analysis: dict[str, Any],
+    change_features: list[str],
+    include_source_description: bool = True,
 ) -> tuple[str, str]:
     source = analysis["source_description"]
+
     description_parts = [
         f"{FEATURE_LABELS[key]}: { source[key]}"
         for key in ["appearance", "expression", "clothing"]
         if key not in change_features and source[key].strip()
     ]
+
     sections = []
-    if description_parts:
+
+    if include_source_description and description_parts:
         sections.append(
             "SOURCE IMAGE — PRESERVE THESE UNCHANGED DETAILS:\n"
             + "\n".join(description_parts)
         )
+
     if analysis["selected_edit"]:
-        sections.append("REQUESTED IMAGE EDIT:\n" + analysis["selected_edit"])
+        sections.append(
+            "REQUESTED IMAGE EDIT:\n" + analysis["selected_edit"]
+        )
 
     footer = build_footer(change_features)
+
     if footer:
         sections.append("PRESERVATION FOOTER:\n" + footer)
+
     return "\n\n".join(sections).strip(), footer
 
 
@@ -718,7 +752,10 @@ def parse_args() -> argparse.Namespace:
         "--provider",
         choices=("local", "groq"),
         default=None,
-        help="Переопределить провайдера Vision API.",
+        help=(
+            "Vision API provider. Если не указан, используется автономный "
+            "режим только с hints из config.json."
+        ),
     )
 
     parser.add_argument(
@@ -783,7 +820,10 @@ def main() -> int:
         )
 
         replacements = config.get("replacements") or []
-        provider = args.provider or str(config.get("provider") or "local")
+
+        # Важно: provider из config.json намеренно не используется.
+        # Без явного CLI-параметра --provider включается режим без LLM.
+        provider = args.provider
 
         with Image.open(args.image) as opened:
             source_image = ImageOps.exif_transpose(opened).convert("RGB").copy()
@@ -792,8 +832,7 @@ def main() -> int:
             "Features разрешённые к изменению: %s",
             ", ".join(
                 (
-                    f"{feature}:"
-                    f"{'+'.join(requested_changes[feature])}"
+                    f"{feature}:{'+'.join(requested_changes[feature])}"
                     if requested_changes[feature]
                     else f"{feature} (без hint)"
                 )
@@ -807,33 +846,79 @@ def main() -> int:
                 json.dumps(change_hints, ensure_ascii=False, indent=2),
             )
 
-        LOG.info("Анализ изображения через %s Vision API...", provider)
+        if provider is None:
+            # -------------------------------------------------
+            # HINT-ONLY MODE: no Vision API / no LLM requests.
+            # -------------------------------------------------
+            LOG.info("Provider не выбран: автономный режим без LLM.")
 
-        # Request 1 is deliberately blind to the user's edit prompt. It records
-        # the source as-is, including the original pose and camera.
-        source_description = describe_source(source_image, provider)
+            if not change_hints:
+                raise ValueError(
+                    "В автономном режиме необходимо указать хотя бы один hint. "
+                    "Пример: --change-features expression:flirty,clothing:skirt"
+                )
 
-        # Request 2 receives the description + edit prompt and may select only
-        # changes explicitly enabled by --change-features.
-        selected_edit = select_edit(
-            source_image,
-            source_description,
-            user_prompt,
-            change_features,
-            provider,
-            change_hints,
-        )
+            if set(change_hints) != set(change_features):
+                missing = [
+                    feature
+                    for feature in change_features
+                    if feature not in change_hints
+                ]
 
-        analysis = validate_analysis(
-            source_description,
-            selected_edit,
-            change_features,
-        )
+                raise ValueError(
+                    "В автономном режиме для каждого изменяемого feature "
+                    "нужен hint. Не указаны hints для: "
+                    f"{', '.join(missing)}"
+                )
 
-        final_prompt, footer = assemble_prompt(
-            analysis,
-            change_features,
-        )
+            selected_edit = build_hint_only_edit(change_hints)
+
+            # No source description is included in hint-only mode.
+            analysis = {
+                "source_description": {
+                    feature: ""
+                    for feature in FEATURES
+                },
+                "selected_edit": selected_edit,
+            }
+
+            final_prompt, footer = assemble_prompt(
+                analysis,
+                change_features,
+                include_source_description=False,
+            )
+
+        else:
+            # -------------------------------------------------
+            # VISION MODE: existing two-request workflow.
+            # -------------------------------------------------
+            LOG.info("Анализ изображения через %s Vision API...", provider)
+
+            # Request 1 is deliberately blind to the user's edit prompt.
+            source_description = describe_source(source_image, provider)
+
+            # Request 2 receives the description + edit prompt and may select
+            # only changes explicitly enabled by --change-features.
+            selected_edit = select_edit(
+                source_image,
+                source_description,
+                user_prompt,
+                change_features,
+                provider,
+                change_hints,
+            )
+
+            analysis = validate_analysis(
+                source_description,
+                selected_edit,
+                change_features,
+            )
+
+            final_prompt, footer = assemble_prompt(
+                analysis,
+                change_features,
+                include_source_description=True,
+            )
 
         final_prompt = apply_replacements(final_prompt, replacements)
 
@@ -841,11 +926,14 @@ def main() -> int:
         print("ОПИСАНИЕ ИСХОДНОГО ИЗОБРАЖЕНИЯ")
         print("=" * 72)
 
-        for key in FEATURES:
-            value = analysis["source_description"][key]
-            label = FEATURE_LABELS[key].upper()
-            omitted = "(исключено: feature разрешён к изменению)"
-            print(f"\n[{label}]\n{value or omitted}")
+        if provider is None:
+            print("Пропущено: автономный режим без Vision API.")
+        else:
+            for key in FEATURES:
+                value = analysis["source_description"][key]
+                label = FEATURE_LABELS[key].upper()
+                omitted = "(исключено: feature разрешён к изменению)"
+                print(f"\n[{label}]\n{value or omitted}")
 
         print("\n" + "=" * 72)
         print("ВЫБРАННОЕ ИЗМЕНЕНИЕ")
@@ -874,6 +962,7 @@ def main() -> int:
                         "change_features": change_features,
                         "change_hints": change_hints,
                         "generated_footer": footer,
+                        "provider": provider,
                     },
                     ensure_ascii=False,
                     indent=2,
