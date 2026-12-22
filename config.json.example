@@ -1,0 +1,27 @@
+
+{
+  "provider": "groq",
+  "user_prompt": "<user prompt goes here>",
+  "footer": "Keep pose and camera angle exactly identical.\nKeep exactly identical hair and facial expression.",
+  "replacements": [
+   ],
+   "hints": {
+    "expression": {
+      "flirty": {
+        "value": "flirty, seductive look with wide eyes and a playful, teasing gaze"
+      }
+    }
+  },
+  "generation": {
+    "negative_prompt": "",
+    "output_dir": "",
+    "max_mp": 1.33,
+    "max_side": 1333,
+    "cfg_scale": 1.0,
+    "steps": 6,
+    "sampling_method": "euler",
+    "seed": -1,
+    "offload_to_cpu": true,
+    "vae_tiling": true
+  }
+}

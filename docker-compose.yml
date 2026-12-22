@@ -5,14 +5,6 @@ services:
         - /bin/sh
         - -c
         - |
-            echo "Ожидание SOCKS5-прокси на 127.0.0.1:2080..."
-
-            until python3 -c "import socket; s=socket.socket(); s.settimeout(2); s.connect(('127.0.0.1',2080)); s.close()" 2>/dev/null; do
-            echo "SOCKS5 ещё не запущен. Повтор через 2 секунды..."
-            sleep 2
-            done
-
-            echo "SOCKS5 доступен. Запускаем Qwen Image Edit..."
             exec python3 webui.py
     build:
       context: .
@@ -36,14 +28,6 @@ services:
       - .env
 
     environment:
-      ALL_PROXY: "socks5h://127.0.0.1:2080"
-      all_proxy: "socks5h://127.0.0.1:2080"
-      HTTP_PROXY: "socks5h://127.0.0.1:2080"
-      HTTPS_PROXY: "socks5h://127.0.0.1:2080"
-      http_proxy: "socks5h://127.0.0.1:2080"
-      https_proxy: "socks5h://127.0.0.1:2080"
-      NO_PROXY: "localhost,127.0.0.1"
-      no_proxy: "localhost,127.0.0.1"
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       PYTHONUNBUFFERED: "1"

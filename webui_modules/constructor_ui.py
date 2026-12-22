@@ -876,6 +876,18 @@ def create_constructor_tab() -> dict:
             value=False,
         )
 
+        aspect_ratio = gr.Dropdown(
+            label="Пропорции генерируемого изображения",
+            choices=[
+                ("Как в оригинале", "original"),
+                ("1:1 — квадратное (по наибольшей стороне)", "1:1"),
+                ("16:9 — 16 по большей стороне", "16:9"),
+                ("9:16 — 16 по большей стороне", "9:16"),
+            ],
+            value="original",
+            interactive=True,
+        )
+
         prompt_ai_provider = gr.Dropdown(
             label="AI для обработки собранного промпта",
             choices=[
@@ -892,6 +904,7 @@ def create_constructor_tab() -> dict:
         "source_image": source_image,
         "use_ai": use_ai,
         "prompt_ai_provider": prompt_ai_provider,
+        "aspect_ratio": aspect_ratio,
         "describe_button": describe_button,
         "describe_provider": describe_provider,
     }

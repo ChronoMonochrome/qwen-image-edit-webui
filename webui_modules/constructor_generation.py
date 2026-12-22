@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 
 import gradio as gr
+from PIL import Image, ImageOps
 
 from .generation import generate_single_image_sync
 from .constructor_state import (
@@ -21,6 +22,39 @@ from .constructor_images import (
 logger = logging.getLogger(__name__)
 
 
+
+
+def _apply_constructor_aspect_ratio(image: Image.Image, mode: str) -> Image.Image:
+    """Центрально кадрирует исходник под выбранные пропорции без растяжения."""
+    image = ImageOps.exif_transpose(image).convert("RGB")
+    if mode in (None, "", "original", "Как в оригинале"):
+        return image
+
+    width, height = image.size
+    landscape = width >= height
+
+    if mode in ("1:1", "square"):
+        target_ratio = 1.0
+    elif mode in ("16:9", "landscape"):
+        target_ratio = 16 / 9 if landscape else 9 / 16
+    elif mode in ("9:16", "portrait"):
+        target_ratio = 9 / 16 if landscape else 16 / 9
+    else:
+        return image
+
+    current_ratio = width / height
+    if current_ratio > target_ratio:
+        new_width = max(1, round(height * target_ratio))
+        left = (width - new_width) // 2
+        crop_box = (left, 0, left + new_width, height)
+    else:
+        new_height = max(1, round(width / target_ratio))
+        top = (height - new_height) // 2
+        crop_box = (0, top, width, top + new_height)
+
+    return image.crop(crop_box)
+
+
 def run_constructor_generation(
     source_image,
     builder_state: dict,
@@ -30,6 +64,7 @@ def run_constructor_generation(
     output_dir_override: str,
     max_mp: float,
     max_side: int,
+    aspect_ratio: str,
     cfg_scale: float,
     steps: int,
     sampling_method: str,
@@ -90,8 +125,15 @@ def run_constructor_generation(
         desc="Компоновка изображения и референсов...",
     )
 
-    combined, crop_fraction = compose_reference_image(
+    # Меняем пропорции именно исходной области до добавления референсов.
+    # Ограничения max_side/max_mp применяются позднее в prepare_input_image.
+    source_for_generation = _apply_constructor_aspect_ratio(
         source_image,
+        aspect_ratio,
+    )
+
+    combined, crop_fraction = compose_reference_image(
+        source_for_generation,
         state,
     )
 
@@ -110,6 +152,7 @@ def run_constructor_generation(
             prompt_ai_provider if use_ai else None
         ),
         "crop_fraction": crop_fraction,
+        "aspect_ratio": aspect_ratio or "original",
     }
 
     try:

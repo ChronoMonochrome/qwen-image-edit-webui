@@ -969,6 +969,7 @@ def create_ui() -> gr.Blocks:
                 output_dir_override,
                 max_mp,
                 max_side,
+                constructor_components["aspect_ratio"],
                 cfg_scale,
                 steps,
                 sampling_method,
