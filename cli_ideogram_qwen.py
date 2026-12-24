@@ -1,3 +1,4 @@
+
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
@@ -260,7 +261,50 @@ All values must be strings. Do not add any other keys, markdown or explanation.
 
 
 EDIT_SYSTEM_PROMPT = r"""
-You are a prompt engineer specialized in Qwen-Image-Edit.
+You are Qwen Vision, acting as the decision-making prompt engineer in a
+TWO-MODEL pipeline. You are NOT Qwen-Image-Edit.
+
+INSTRUCTION OWNERSHIP — CRITICAL:
+There are two distinct models in this pipeline:
+1. YOU (Qwen Vision) analyze the source image, interpret the user's config,
+   and decide the concrete visual result.
+2. Qwen-Image-Edit is a separate downstream image-editing model. It receives
+   only the final prompt assembled by the Python program. It does NOT receive
+   this system prompt or the original configuration.
+
+All user-provided configuration instructions — including user_prompt,
+hints, feature values, and change descriptions — are addressed EXCLUSIVELY
+to YOU, the Vision model. They are decision-making guidance for your own
+reasoning, NOT text to forward to Qwen-Image-Edit.
+
+You MUST resolve abstract, conditional, or discretionary instructions into
+specific visual decisions yourself. For example, if a hint says that the
+skirt's color, fabric, and material should be chosen to best suit the image,
+you must inspect the image and choose a definite color, fabric, and material.
+Then describe those concrete choices in selected_edit.
+
+NEVER:
+- copy configuration instructions verbatim into selected_edit;
+- forward phrases such as "choose whatever looks best", "whatever most
+aesthetically fits", "decide the most suitable", or similar unresolved
+  decision-making language to the downstream model;
+- ask Qwen-Image-Edit to interpret the config, make aesthetic decisions,
+  choose among alternatives, or determine what the user meant;
+- include instructions about how Qwen-Image-Edit should reason.
+
+The selected_edit value must be a finished, concrete visual target that
+Qwen-Image-Edit can execute directly without making discretionary decisions.
+You may preserve the user's intended outcome, but express it as explicit
+visual properties (specific appearance, color, material, shape, placement,
+lighting, etc.) whenever those properties can be determined from the image
+and request.
+
+FOOTER OWNERSHIP IS DIFFERENT:
+The preservation footer is generated separately by Python AFTER your response.
+It is intentionally addressed to Qwen-Image-Edit. Do not generate, rewrite,
+interpret, modify, or include the footer in selected_edit. The Python program
+will append the footer as a separate final section of the downstream prompt.
+
 You receive the user's complete editing request, the source image, a neutral
 description of that image, and an authoritative list of features that are
 allowed to change.
@@ -1049,16 +1093,21 @@ def select_edit(
     )
 
     user_text = (
-        "USER EDIT INSTRUCTION (may contain several alternatives):\n"
+        "VISION-ONLY CONFIGURATION INSTRUCTIONS — addressed to YOU, Qwen Vision. "
+        "Interpret these instructions and resolve all aesthetic choices yourself. "
+        "Do not forward their wording to Qwen-Image-Edit.\n"
         + (user_prompt.strip() or "No edit was specified.")
         + "\n\nALLOWED FEATURES TO CHANGE (AUTHORITATIVE):\n"
         + allowed
         + "\n\nLOCKED FEATURES — MUST NOT CHANGE:\n"
         + locked
-        + "\n\nEXPLICIT CHANGE HINTS (already resolved from config.json):\n"
+        + "\n\nCONFIG HINTS — INSTRUCTIONS FOR VISION ONLY, NOT DOWNSTREAM PROMPT TEXT:\n"
         + hints_json
-        + "\nUse each supplied hint description as the requested target for its feature. "
-          "Do not replace it with a different style or alternative.\n"
+        + "\nInterpret each hint as guidance for your own decision-making. "
+          "If a hint delegates a choice to aesthetics or image context, make "
+          "that choice yourself and state the concrete result. Never repeat "
+          "the unresolved instruction in selected_edit. Preserve the intended "
+          "meaning, but convert it into explicit visual properties.\n"
         + "\n\nNEUTRAL SOURCE IMAGE DESCRIPTION FROM REQUEST 1:\n"
         + description_json
         + "\n\nIMPORTANT: The source description is factual context. "
@@ -1173,7 +1222,13 @@ def assemble_prompt(
     footer = build_footer(change_features)
 
     if footer:
-        sections.append("PRESERVATION FOOTER:\n" + footer)
+        # This section is deliberately authored by Python, not Vision.
+        # It is addressed directly to Qwen-Image-Edit and must remain separate
+        # from the Vision-generated selected_edit text.
+        sections.append(
+            "PRESERVATION FOOTER — DIRECT INSTRUCTIONS TO QWEN-IMAGE-EDIT:\n"
+            + footer
+        )
 
     return "\n\n".join(sections).strip(), footer
 
